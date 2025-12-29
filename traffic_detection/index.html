@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Traffic Detection & Signal Control</title>
+<link rel="stylesheet" href="/static/style.css" />
+<style>
+  /* This style overlays the canvas on the video section */
+  #video-section {
+    position: relative;
+    width: 640px; /* Match canvas/video width */
+    height: 480px; /* Match canvas/video height */
+    background: #000;
+  }
+  #video, #canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+  }
+  /* The video element is NOT set to 'display: none'
+     so it can render frames for the canvas to copy.
+     The canvas will automatically display on top.
+  */
+</style>
+</head>
+<body>
+<h1>Live Traffic & Signal Control</h1>
+<div id="container">
+  <div id="video-section">
+    <video id="video" width="640" height="480" autoplay muted playsinline></video>
+    <canvas id="canvas" width="640" height="480"></canvas>
+  </div>
+  <div id="sidebar">
+    <div id="traffic-signal">
+      <h2 style="color:white;">Traffic Signal</h2>
+      <div id="red" class="light"></div>
+      <div id="yellow" class="light"></div>
+      <div id="green" class="light"></div>
+      <div id="countdown" style="font-size: 24px; color: white; margin-top: 10px;">0s</div>
+    </div>
+    <div id="counts-section">
+        <h3>Vehicle Counts</h3>
+        <div id="counts">No vehicles detected.</div>
+        <div><strong>Total Vehicles: <span id="totalCount">0</span></strong></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+// This variable will hold the latest predictions
+let lastPredictions = [];
+
+// --- Main Functions ---
+
+// 1. Start the webcam feed
+navigator.mediaDevices.getUserMedia({ video: true })
+  .then(stream => {
+    video.srcObject = stream;
+    video.onloadedmetadata = () => {
+      // Set canvas dimensions to match the video
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      
+      // Start the detection loop (every 3 seconds)
+      setTimeout(detectLoop, 2000); // Start after 2s
+      
+      // Start the drawing loop (as fast as possible)
+      requestAnimationFrame(drawLoop);
+    };
+  })
+  .catch(err => {
+    console.error("Error accessing webcam:", err);
+    alert("Could not access the webcam. Please ensure it's enabled and permissions are granted.");
+  });
+
+// 2. Drawing loop (runs every frame)
+function drawLoop() {
+  // Draw the current video frame onto the canvas
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  
+  // Draw all bounding boxes from the last prediction
+  ctx.lineWidth = 2;
+  ctx.font = '14px Arial';
+
+  for (const pred of lastPredictions) {
+    const [x1, y1, x2, y2] = [pred.x1, pred.y1, pred.x2, pred.y2];
+    const width = x2 - x1;
+    const height = y2 - y1;
+    const label = `${pred.class_name} (${pred.confidence.toFixed(2)})`;
+
+    // Set color for box and text
+    ctx.strokeStyle = 'red';
+    ctx.fillStyle = 'red';
+
+    // Draw the bounding box
+    ctx.beginPath();
+    ctx.rect(x1, y1, width, height);
+    ctx.stroke();
+    
+    // Draw the label background
+    const textWidth = ctx.measureText(label).width;
+    ctx.fillRect(x1 - 1, y1 - 18, textWidth + 10, 18);
+    
+    // Draw the label text
+    ctx.fillStyle = 'white';
+    ctx.fillText(label, x1 + 5, y1 - 5);
+  }
+  
+  // Repeat for the next frame
+  requestAnimationFrame(drawLoop);
+}
+
+// 3. Detection loop (runs every 3 seconds)
+async function detectLoop() {
+    // We need a temporary canvas to send a snapshot
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = video.videoWidth;
+    tempCanvas.height = video.videoHeight;
+    const tempCtx = tempCanvas.getContext('2d');
+    tempCtx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
+    
+    const dataUrl = tempCanvas.toDataURL('image/jpeg');
+    const base64 = dataUrl.split(',')[1];
+
+    try {
+        // Send the image to the backend for prediction
+        const response = await fetch('/predict/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ image: base64 })
+        });
+        const result = await response.json();
+        
+        // Store the new predictions
+        lastPredictions = result.predictions || [];
+
+    } catch (error) {
+        console.error("Prediction error:", error);
+        lastPredictions = []; // Clear boxes on error
+    }
+    
+    // Repeat the detection every 3 seconds
+    setTimeout(detectLoop, 3000);
+}
+
+// 4. Periodically fetch the signal status
+async function fetchStatus() {
+  try {
+    const res = await fetch('/signal_status');
+    const data = await res.json();
+    updateSignalUI(data.signal_color, data.countdown);
+    
+    // Use the counts from the signal status endpoint
+    const total = Object.values(data.vehicle_counts).reduce((a, b) => a + b, 0);
+    updateCountsUI(data.vehicle_counts, total);
+
+  } catch(error) {
+    console.error("Error fetching status:", error);
+  }
+}
+
+// --- UI Update Functions ---
+
+function updateSignalUI(color, seconds) {
+  // Reset all lights
+  document.getElementById('red').style.background = '#444';
+  document.getElementById('yellow').style.background = '#444';
+  document.getElementById('green').style.background = '#444';
+
+  // Turn on the correct light
+  if (color === 'Red') {
+    document.getElementById('red').style.background = '#ff0000';
+  } else if (color === 'Yellow') {
+    document.getElementById('yellow').style.background = '#ffff00';
+  } else if (color === 'Green') {
+    document.getElementById('green').style.background = '#00cc00';
+  }
+  
+  document.getElementById('countdown').innerText = seconds + 's';
+}
+
+function updateCountsUI(counts, total) {
+  document.getElementById('totalCount').innerText = total;
+  const countsDiv = document.getElementById('counts');
+  let html = '';
+  if (Object.keys(counts).length === 0) {
+    html = 'No vehicles detected.';
+  } else {
+    for (const className in counts) {
+      html += `${className}: ${counts[className]}<br/>`;
+    }
+  }
+  countsDiv.innerHTML = html;
+}
+
+// --- Start the Status Fetching Loop ---
+setInterval(fetchStatus, 1000);
+
+</script>
+</body>
+</html>
